@@ -2,7 +2,10 @@ export const runtime = "edge"
 
 const NODES = [
   "https://louissz-christopher-1.hf.space",
-  "https://louissz-christopher-2.hf.space",
+  // ကျန်တဲ့ Space တွေ Running on ZERO ဖြစ်သွားမှ အောက်က // တွေ ဖြုတ်ပါ:
+  // "https://louissz-christopher-2.hf.space",
+  // "https://YOUR_ACC2-christopher-3.hf.space",
+  // "https://YOUR_ACC2-christopher-4.hf.space",
 ]
 
 const MEMORY = [
@@ -54,7 +57,7 @@ export async function POST(req: Request) {
     const webContext = webSearch && lastMsg ? await fetchWebContext(lastMsg) : ""
 
     const systemContent = [
-      "You are Christopher, an expert coding AI assistant. Focus strictly on programming, debugging, and software architecture.",
+      "You are Christopher, an expert coding AI assistant. Be concise and focus on programming, debugging, and software architecture.",
       matchedMemory ? `Reference:\n${matchedMemory}` : "",
       webContext ? `Web Search Context:\n${webContext}` : "",
     ]
@@ -65,6 +68,9 @@ export async function POST(req: Request) {
     const shuffled = [...NODES].sort(() => Math.random() - 0.5)
 
     for (const node of shuffled) {
+      const controller = new AbortController()
+      const connectTimeout = setTimeout(() => controller.abort(), 15000)
+
       try {
         const res = await fetch(`${node}/v1/chat/completions`, {
           method: "POST",
@@ -73,18 +79,22 @@ export async function POST(req: Request) {
             Authorization: `Bearer ${process.env.LLAMA_API_KEY || ""}`,
           },
           body: JSON.stringify({ messages: finalMessages, stream: true }),
+          signal: controller.signal,
         })
+
+        clearTimeout(connectTimeout)
 
         if (res.ok && res.body) {
           return new Response(res.body, {
             headers: {
               "Content-Type": "text/event-stream",
               "Cache-Control": "no-cache, no-transform",
-              Connection: "keep-alive",
+              "X-Accel-Buffering": "no",
             },
           })
         }
       } catch {
+        clearTimeout(connectTimeout)
         continue
       }
     }

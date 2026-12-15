@@ -113,7 +113,7 @@ async function tryGeminiModel(
       contents,
       generationConfig: {
         temperature: 0.6,
-        maxOutputTokens: 2048,
+        maxOutputTokens: 4096,
       },
     }),
   })
@@ -287,6 +287,7 @@ export async function POST(req: Request) {
 
     const systemContent = [
       "You are Christopher, an expert coding AI assistant built to help with programming, debugging, and software architecture.",
+      "Keep internal reasoning extremely brief so you output complete, runnable code without truncation.",
       "If the user writes in Burmese (Myanmar), reply naturally and smoothly in Myanmar Unicode while keeping code and technical terms in English.",
       matchedMemory ? `Reference:\n${matchedMemory}` : "",
       webContext ? `Web Search Context:\n${webContext}` : "",
@@ -336,7 +337,7 @@ export async function POST(req: Request) {
           },
           body: JSON.stringify({
             messages: finalMessages,
-            max_tokens: 1024,
+            max_tokens: 3072,
             temperature: 0.3,
             stream: true,
           }),

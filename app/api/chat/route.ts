@@ -13,7 +13,7 @@ const MEMORY = [
 
 const BURMESE_REGEX = /[\u1000-\u109F]/
 const CODING_REGEX =
-  /(```|<code>|\b(code|bug|debug|fix|build|create|project|app|website|function|class|api|route|component|react|next|nextjs|tailwind|html|css|js|javascript|ts|typescript|python|rust|php|sql|firebase|supabase|docker|git|json|error|exception|compile|deploy|script|algorithm|regex|backend|frontend)\b|ကုဒ်|ပရောဂျက်|ပရိုဂရမ်|ဆောက်ပေး|ရေးပေး)/i
+  /(```|<code>|\b(code|bug|debug|fix|function|class|api|route|component|react|next|nextjs|tailwind|html|css|js|javascript|ts|typescript|python|rust|php|sql|firebase|supabase|docker|git|json|error|exception|compile|deploy|script|algorithm|regex|backend|frontend)\b|ကုဒ်|ပရောဂျက်|ပရိုဂရမ်)/i
 
 interface ChatMessage {
   role: string
@@ -52,7 +52,9 @@ async function streamFromGemini(
       parts: [{ text: m.content }],
     }))
 
-  if (contents.length === 0) return null
+  if (contents.length === 0) {
+    return { response: null, reason: "empty-contents" }
+  }
 
   const url =
     "[https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:streamGenerateContent?alt=sse](https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:streamGenerateContent?alt=sse)"
@@ -79,7 +81,9 @@ async function streamFromGemini(
     }),
   })
 
-  if (!res.ok || !res.body) return null
+  if (!res.ok || !res.body) {
+    return { response: null, reason: `fast-http-${res.status}` }
+  }
 
   const resBody = res.body
   const encoder = new TextEncoder()
@@ -139,13 +143,17 @@ async function streamFromGemini(
     },
   })
 
-  return new Response(stream, {
-    headers: {
-      "Content-Type": "text/event-stream",
-      "Cache-Control": "no-cache, no-transform",
-      Connection: "keep-alive",
-    },
-  })
+  return {
+    response: new Response(stream, {
+      headers: {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+        "X-Node-Route": "core-fast",
+      },
+    }),
+    reason: "ok",
+  }
 }
 
 export async function POST(req: Request) {
@@ -182,14 +190,22 @@ export async function POST(req: Request) {
 
     const isBurmese = BURMESE_REGEX.test(lastMsg)
     const isCodingIntent = CODING_REGEX.test(lastMsg)
-    const geminiKey = process.env.GEMINI_API_KEY
+    const geminiKey = (process.env.GEMINI_API_KEY || "").trim()
 
-    if (isBurmese && !isCodingIntent && geminiKey) {
-      try {
-        const geminiRes = await streamFromGemini(geminiKey, systemContent, recentMessages)
-        if (geminiRes) return geminiRes
-      } catch {
-        // Fallback to HF Engine
+    let fallbackReason = "not-burmese"
+    if (isBurmese) {
+      if (isCodingIntent) {
+        fallbackReason = "coding-intent"
+      } else if (!geminiKey) {
+        fallbackReason = "missing-key"
+      } else {
+        try {
+          const result = await streamFromGemini(geminiKey, systemContent, recentMessages)
+          if (result.response) return result.response
+          fallbackReason = result.reason
+        } catch {
+          fallbackReason = "fast-exception"
+        }
       }
     }
 
@@ -219,6 +235,8 @@ export async function POST(req: Request) {
               "Content-Type": "text/event-stream",
               "Cache-Control": "no-cache, no-transform",
               Connection: "keep-alive",
+              "X-Node-Route": "core-deep",
+              "X-Route-Reason": fallbackReason,
             },
           })
         }

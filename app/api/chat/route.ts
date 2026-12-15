@@ -1,7 +1,8 @@
 export const runtime = "edge"
+export const preferredRegion = "iad1"
 
 const NODES = [
-  "https://louissz-christopher-1.hf.space",
+  "https:" + "//louissz-christopher-1.hf.space",
 ]
 
 const MEMORY = [
@@ -22,9 +23,12 @@ interface ChatMessage {
 
 async function fetchWebContext(query: string): Promise<string> {
   try {
-    const res = await fetch(
-      `[https://api.duckduckgo.com/?q=$](https://api.duckduckgo.com/?q=$){encodeURIComponent(query)}&format=json&no_html=1&skip_disambig=1`
-    )
+    const url =
+      "https:" +
+      "//[api.duckduckgo.com/?q=](https://api.duckduckgo.com/?q=)" +
+      encodeURIComponent(query) +
+      "&format=json&no_html=1&skip_disambig=1"
+    const res = await fetch(url)
     if (!res.ok) return ""
     const data = await res.json()
     const snippets: string[] = []
@@ -57,7 +61,8 @@ async function streamFromGemini(
   }
 
   const url =
-    "[https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:streamGenerateContent?alt=sse](https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:streamGenerateContent?alt=sse)"
+    "https:" +
+    "//[generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:streamGenerateContent?alt=sse](https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:streamGenerateContent?alt=sse)"
 
   const res = await fetch(url, {
     method: "POST",
@@ -82,7 +87,13 @@ async function streamFromGemini(
   })
 
   if (!res.ok || !res.body) {
-    return { response: null, reason: `fast-http-${res.status}` }
+    const errText = await res.text().catch(() => "")
+    const cleanErr = errText
+      .replace(/[^\x20-\x7E]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 120)
+    return { response: null, reason: `fast-http-${res.status}-${cleanErr}` }
   }
 
   const resBody = res.body
@@ -190,7 +201,9 @@ export async function POST(req: Request) {
 
     const isBurmese = BURMESE_REGEX.test(lastMsg)
     const isCodingIntent = CODING_REGEX.test(lastMsg)
-    const geminiKey = (process.env.GEMINI_API_KEY || "").trim()
+    const geminiKey = (process.env.GEMINI_API_KEY || "")
+      .replace(/^["']|["']$/g, "")
+      .replace(/[\r\n\s]+/g, "")
 
     let fallbackReason = "not-burmese"
     if (isBurmese) {
@@ -203,8 +216,13 @@ export async function POST(req: Request) {
           const result = await streamFromGemini(geminiKey, systemContent, recentMessages)
           if (result.response) return result.response
           fallbackReason = result.reason
-        } catch {
-          fallbackReason = "fast-exception"
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e)
+          fallbackReason = `fast-ex-${msg
+            .replace(/[^\x20-\x7E]/g, " ")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 100)}`
         }
       }
     }

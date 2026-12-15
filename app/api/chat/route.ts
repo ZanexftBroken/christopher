@@ -58,13 +58,16 @@ export async function POST(req: Request) {
 
     const systemContent = [
       "You are Christopher, an expert coding AI assistant. Focus strictly on programming, debugging, and software architecture.",
+      "Keep your internal reasoning brief and concise.",
+      "If the user writes in Burmese (Myanmar), reply naturally in clear, grammatically correct Myanmar Unicode while keeping code blocks and technical programming terms in English.",
       matchedMemory ? `Reference:\n${matchedMemory}` : "",
       webContext ? `Web Search Context:\n${webContext}` : "",
     ]
       .filter(Boolean)
       .join("\n\n")
 
-    const finalMessages = [{ role: "system", content: systemContent }, ...messages]
+    const recentMessages = messages.slice(-10)
+    const finalMessages = [{ role: "system", content: systemContent }, ...recentMessages]
     const shuffled = [...NODES].sort(() => Math.random() - 0.5)
     const errors: string[] = []
 
@@ -76,7 +79,12 @@ export async function POST(req: Request) {
             "Content-Type": "application/json",
             Authorization: `Bearer ${process.env.LLAMA_API_KEY || ""}`,
           },
-          body: JSON.stringify({ messages: finalMessages, stream: true }),
+          body: JSON.stringify({
+            messages: finalMessages,
+            max_tokens: 1024,
+            temperature: 0.3,
+            stream: true,
+          }),
         })
 
         if (res.ok && res.body) {

@@ -81,12 +81,13 @@ async function streamFromGemini(
 
   if (!res.ok || !res.body) return null
 
+  const resBody = res.body
   const encoder = new TextEncoder()
   const decoder = new TextDecoder()
 
   const stream = new ReadableStream({
     async start(controller) {
-      const reader = res.body!.getReader()
+      const reader = resBody.getReader()
       let buffer = ""
 
       try {
@@ -158,7 +159,8 @@ export async function POST(req: Request) {
     }
 
     const recentMessages: ChatMessage[] = messages.slice(-10)
-    const lastMsg = String(recentMessages.at(-1)?.content || "").trim()
+    const lastEntry = recentMessages[recentMessages.length - 1]
+    const lastMsg = String(lastEntry?.content || "").trim()
     const lowerMsg = lastMsg.toLowerCase()
 
     const matchedMemory = MEMORY.filter((m) =>

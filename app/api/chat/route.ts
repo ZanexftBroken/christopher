@@ -113,7 +113,7 @@ async function tryGeminiModel(
       contents,
       generationConfig: {
         temperature: 0.6,
-        maxOutputTokens: 4096,
+        maxOutputTokens: 8192,
       },
     }),
   })
@@ -337,7 +337,7 @@ export async function POST(req: Request) {
           },
           body: JSON.stringify({
             messages: finalMessages,
-            max_tokens: 4096,
+            max_tokens: 8192,
             temperature: 0.3,
             disable_think: true,
             stream: true,

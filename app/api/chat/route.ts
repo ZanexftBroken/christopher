@@ -15,10 +15,19 @@ const MEMORY = [
   },
 ]
 
+const BURMESE_REGEX = /[\u1000-\u109F]/
+const CODING_REGEX =
+  /(```|<code>|\b(code|bug|debug|fix|build|create|project|app|website|function|class|api|route|component|react|next|nextjs|tailwind|html|css|js|javascript|ts|typescript|python|rust|php|sql|firebase|supabase|docker|git|json|error|exception|compile|deploy|script|algorithm|regex|backend|frontend)\b|ကုဒ်|ပရောဂျက်|ပရိုဂရမ်|ဆောက်ပေး|ရေးပေး)/i
+
+interface ChatMessage {
+  role: string
+  content: string
+}
+
 async function fetchWebContext(query: string): Promise<string> {
   try {
     const res = await fetch(
-      `https://api.duckduckgo.com/?q=${encodeURIComponent(query)}&format=json&no_html=1&skip_disambig=1`
+      `[https://api.duckduckgo.com/?q=$](https://api.duckduckgo.com/?q=$){encodeURIComponent(query)}&format=json&no_html=1&skip_disambig=1`
     )
     if (!res.ok) return ""
     const data = await res.json()
@@ -35,6 +44,113 @@ async function fetchWebContext(query: string): Promise<string> {
   }
 }
 
+async function streamFromGemini(
+  apiKey: string,
+  systemContent: string,
+  messages: ChatMessage[]
+): Promise<Response null |> {
+  const contents = messages
+    .filter((m) => typeof m.content === "string" && m.content.trim().length > 0)
+    .map((m) => ({
+      role: m.role === "assistant" ? "model" : "user",
+      parts: [{ text: m.content }],
+    }))
+
+  if (contents.length === 0) return null
+
+  const url =
+    "[https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:streamGenerateContent?alt=sse](https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:streamGenerateContent?alt=sse)"
+
+  const res = await fetch(url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-goog-api-key": apiKey,
+    },
+    body: JSON.stringify({
+      systemInstruction: {
+        parts: [
+          {
+            text: `${systemContent}\nNever mention Google or Gemini. Always identify strictly as Christopher.`,
+          },
+        ],
+      },
+      contents,
+      generationConfig: {
+        temperature: 0.6,
+        maxOutputTokens: 2048,
+      },
+    }),
+  })
+
+  if (!res.ok || !res.body) return null
+
+  const encoder = new TextEncoder()
+  const decoder = new TextDecoder()
+
+  const stream = new ReadableStream({
+    async start(controller) {
+      const reader = res.body!.getReader()
+      let buffer = ""
+
+      try {
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+
+          buffer += decoder.decode(value, { stream: true })
+          const lines = buffer.split("\n")
+          buffer = lines.pop() || ""
+
+          for (const line of lines) {
+            const trimmed = line.trim()
+            if (!trimmed.startsWith("data:")) continue
+            const payload = trimmed.slice(5).trim()
+            if (!payload || payload === "[DONE]") continue
+
+            try {
+              const parsed = JSON.parse(payload)
+              const parts = parsed?.candidates?.[0]?.content?.parts
+              if (!Array.isArray(parts)) continue
+
+              for (const part of parts) {
+                if (part?.text && !part?.thought) {
+                  const chunk = {
+                    id: "christopher-chat",
+                    object: "chat.completion.chunk",
+                    model: "christopher-v1",
+                    choices: [
+                      {
+                        index: 0,
+                        delta: { content: part.text },
+                        finish_reason: null,
+                      },
+                    ],
+                  }
+                  controller.enqueue(encoder.encode(`data: ${JSON.stringify(chunk)}\n\n`))
+                }
+              }
+            } catch {
+              // skip malformed chunk
+            }
+          }
+        }
+        controller.enqueue(encoder.encode("data: [DONE]\n\n"))
+      } finally {
+        controller.close()
+      }
+    },
+  })
+
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+    },
+  })
+}
+
 export async function POST(req: Request) {
   try {
     const { messages, webSearch = false } = await req.json()
@@ -45,7 +161,8 @@ export async function POST(req: Request) {
       })
     }
 
-    const lastMsg = String(messages.at(-1)?.content || "").trim()
+    const recentMessages: ChatMessage[] = messages.slice(-10)
+    const lastMsg = String(recentMessages.at(-1)?.content || "").trim()
     const lowerMsg = lastMsg.toLowerCase()
 
     const matchedMemory = MEMORY.filter((m) =>
@@ -57,16 +174,28 @@ export async function POST(req: Request) {
     const webContext = webSearch && lastMsg ? await fetchWebContext(lastMsg) : ""
 
     const systemContent = [
-      "You are Christopher, an expert coding AI assistant. Focus strictly on programming, debugging, and software architecture.",
-      "Keep your internal reasoning brief and concise.",
-      "If the user writes in Burmese (Myanmar), reply naturally in clear, grammatically correct Myanmar Unicode while keeping code blocks and technical programming terms in English.",
+      "You are Christopher, an expert coding AI assistant built to help with programming, debugging, and software architecture.",
+      "If the user writes in Burmese (Myanmar), reply naturally and smoothly in Myanmar Unicode while keeping code and technical terms in English.",
       matchedMemory ? `Reference:\n${matchedMemory}` : "",
       webContext ? `Web Search Context:\n${webContext}` : "",
     ]
       .filter(Boolean)
       .join("\n\n")
 
-    const recentMessages = messages.slice(-10)
+    // Hybrid Router: မြန်မာစကားပြော (Coding intent မပါရင်) -> Gemini, Coding / English -> Christopher HF Engine
+    const isBurmese = BURMESE_REGEX.test(lastMsg)
+    const isCodingIntent = CODING_REGEX.test(lastMsg)
+    const geminiKey = process.env.GEMINI_API_KEY
+
+    if (isBurmese && !isCodingIntent && geminiKey) {
+      try {
+        const geminiRes = await streamFromGemini(geminiKey, systemContent, recentMessages)
+        if (geminiRes) return geminiRes
+      } catch {
+        // Fallback to HF Engine
+      }
+    }
+
     const finalMessages = [{ role: "system", content: systemContent }, ...recentMessages]
     const shuffled = [...NODES].sort(() => Math.random() - 0.5)
     const errors: string[] = []

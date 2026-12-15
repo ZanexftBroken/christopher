@@ -13,7 +13,7 @@ const MEMORY = [
 
 const BURMESE_REGEX = /[\u1000-\u109F]/
 const CODING_REGEX =
-  /(```|<code>|\b(code|bug|debug|fix|function|class|api|route|component|react|next|nextjs|tailwind|html|css|js|javascript|ts|typescript|python|rust|php|sql|firebase|supabase|docker|git|json|error|exception|compile|deploy|script|algorithm|regex|backend|frontend)\b|ကုဒ်|ပရောဂျက်|ပရိုဂရမ်)/i
+  /(```|<code>|\b(code|bug|debug|fix|function|class|api|route|component|react|next|nextjs|tailwind|html|css|js|javascript|ts|typescript|python|rust|php|sql|firebase|supabase|docker|git|json|error|exception|compile|deploy|script|algorithm|regex|backend|frontend|website|canvas|animation|webgl|three\.js|gsap)\b|ကုဒ်|ပရောဂျက်|ပရိုဂရမ်)/i
 
 const PRIMARY_FAST_MODELS = [
   "gemini-flash-latest",
@@ -287,7 +287,7 @@ export async function POST(req: Request) {
 
     const systemContent = [
       "You are Christopher, an expert coding AI assistant built to help with programming, debugging, and software architecture.",
-      "Keep internal reasoning extremely brief so you output complete, runnable code without truncation.",
+      "Output complete, clean, production-ready code directly without unnecessary filler.",
       "If the user writes in Burmese (Myanmar), reply naturally and smoothly in Myanmar Unicode while keeping code and technical terms in English.",
       matchedMemory ? `Reference:\n${matchedMemory}` : "",
       webContext ? `Web Search Context:\n${webContext}` : "",
@@ -337,8 +337,9 @@ export async function POST(req: Request) {
           },
           body: JSON.stringify({
             messages: finalMessages,
-            max_tokens: 3072,
+            max_tokens: 4096,
             temperature: 0.3,
+            disable_think: true,
             stream: true,
           }),
         })

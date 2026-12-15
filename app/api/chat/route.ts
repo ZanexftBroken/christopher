@@ -15,6 +15,12 @@ const BURMESE_REGEX = /[\u1000-\u109F]/
 const CODING_REGEX =
   /(```|<code>|\b(code|bug|debug|fix|function|class|api|route|component|react|next|nextjs|tailwind|html|css|js|javascript|ts|typescript|python|rust|php|sql|firebase|supabase|docker|git|json|error|exception|compile|deploy|script|algorithm|regex|backend|frontend)\b|ကုဒ်|ပရောဂျက်|ပရိုဂရမ်)/i
 
+const FAST_MODELS = [
+  "gemini-2.5-flash",
+  "gemini-flash-latest",
+  "gemini-2.5-flash-lite",
+]
+
 interface ChatMessage {
   role: string
   content: string
@@ -57,109 +63,120 @@ async function streamFromGemini(
   }
 
   const geminiHost = ["generativelanguage", "googleapis", "com"].join(".")
-  const url = `https://${geminiHost}/v1beta/models/gemini-flash-latest:streamGenerateContent?alt=sse`
+  let lastReason = "fast-unavailable"
 
-  const res = await fetch(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-goog-api-key": apiKey,
-    },
-    body: JSON.stringify({
-      systemInstruction: {
-        parts: [
-          {
-            text: `${systemContent}\nNever mention Google or Gemini. Always identify strictly as Christopher.`,
-          },
-        ],
+  for (const modelName of FAST_MODELS) {
+    const url = `https://${geminiHost}/v1beta/models/${modelName}:streamGenerateContent?alt=sse`
+
+    const res = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-goog-api-key": apiKey,
       },
-      contents,
-      generationConfig: {
-        temperature: 0.6,
-        maxOutputTokens: 2048,
-      },
-    }),
-  })
+      body: JSON.stringify({
+        systemInstruction: {
+          parts: [
+            {
+              text: `${systemContent}\nNever mention Google or Gemini. Always identify strictly as Christopher.`,
+            },
+          ],
+        },
+        contents,
+        generationConfig: {
+          temperature: 0.6,
+          maxOutputTokens: 2048,
+        },
+      }),
+    })
 
-  if (!res.ok || !res.body) {
-    const errText = await res.text().catch(() => "")
-    const cleanErr = errText
-      .replace(/[^\x20-\x7E]/g, " ")
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, 120)
-    return { response: null, reason: `fast-http-${res.status}-${cleanErr}` }
-  }
+    if (!res.ok || !res.body) {
+      const errText = await res.text().catch(() => "")
+      const cleanErr = errText
+        .replace(/[^\x20-\x7E]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 100)
+      lastReason = `fast-${modelName}-http-${res.status}-${cleanErr}`
 
-  const resBody = res.body
-  const encoder = new TextEncoder()
-  const decoder = new TextDecoder()
+      if (res.status === 503 || res.status === 429 || res.status === 404) {
+        continue
+      }
+      return { response: null, reason: lastReason }
+    }
 
-  const stream = new ReadableStream({
-    async start(controller) {
-      const reader = resBody.getReader()
-      let buffer = ""
+    const resBody = res.body
+    const encoder = new TextEncoder()
+    const decoder = new TextDecoder()
 
-      try {
-        while (true) {
-          const { done, value } = await reader.read()
-          if (done) break
+    const stream = new ReadableStream({
+      async start(controller) {
+        const reader = resBody.getReader()
+        let buffer = ""
 
-          buffer += decoder.decode(value, { stream: true })
-          const lines = buffer.split("\n")
-          buffer = lines.pop() || ""
+        try {
+          while (true) {
+            const { done, value } = await reader.read()
+            if (done) break
 
-          for (const line of lines) {
-            const trimmed = line.trim()
-            if (!trimmed.startsWith("data:")) continue
-            const payload = trimmed.slice(5).trim()
-            if (!payload || payload === "[DONE]") continue
+            buffer += decoder.decode(value, { stream: true })
+            const lines = buffer.split("\n")
+            buffer = lines.pop() || ""
 
-            try {
-              const parsed = JSON.parse(payload)
-              const parts = parsed?.candidates?.[0]?.content?.parts
-              if (!Array.isArray(parts)) continue
+            for (const line of lines) {
+              const trimmed = line.trim()
+              if (!trimmed.startsWith("data:")) continue
+              const payload = trimmed.slice(5).trim()
+              if (!payload || payload === "[DONE]") continue
 
-              for (const part of parts) {
-                if (part?.text && !part?.thought) {
-                  const chunk = {
-                    id: "christopher-chat",
-                    object: "chat.completion.chunk",
-                    model: "christopher-v1",
-                    choices: [
-                      {
-                        index: 0,
-                        delta: { content: part.text },
-                        finish_reason: null,
-                      },
-                    ],
+              try {
+                const parsed = JSON.parse(payload)
+                const parts = parsed?.candidates?.[0]?.content?.parts
+                if (!Array.isArray(parts)) continue
+
+                for (const part of parts) {
+                  if (part?.text && !part?.thought) {
+                    const chunk = {
+                      id: "christopher-chat",
+                      object: "chat.completion.chunk",
+                      model: "christopher-v1",
+                      choices: [
+                        {
+                          index: 0,
+                          delta: { content: part.text },
+                          finish_reason: null,
+                        },
+                      ],
+                    }
+                    controller.enqueue(encoder.encode(`data: ${JSON.stringify(chunk)}\n\n`))
                   }
-                  controller.enqueue(encoder.encode(`data: ${JSON.stringify(chunk)}\n\n`))
                 }
+              } catch {
+                // skip malformed chunk
               }
-            } catch {
-              // skip malformed chunk
             }
           }
+          controller.enqueue(encoder.encode("data: [DONE]\n\n"))
+        } finally {
+          controller.close()
         }
-        controller.enqueue(encoder.encode("data: [DONE]\n\n"))
-      } finally {
-        controller.close()
-      }
-    },
-  })
-
-  return {
-    response: new Response(stream, {
-      headers: {
-        "Content-Type": "text/event-stream",
-        "Cache-Control": "no-cache, no-transform",
-        Connection: "keep-alive",
-        "X-Node-Route": "core-fast",
       },
-    }),
-    reason: "ok",
+    })
+
+    return {
+      response: new Response(stream, {
+        headers: {
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-cache, no-transform",
+          Connection: "keep-alive",
+          "X-Node-Route": "core-fast",
+        },
+      }),
+      reason: "ok",
+    }
   }
+
+  return { response: null, reason: lastReason }
 }
 
 export async function POST(req: Request) {

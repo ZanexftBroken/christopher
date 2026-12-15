@@ -48,7 +48,7 @@ async function streamFromGemini(
   apiKey: string,
   systemContent: string,
   messages: ChatMessage[]
-): Promise<Response null |> {
+): Promise<Response | null> {
   const contents = messages
     .filter((m) => typeof m.content === "string" && m.content.trim().length > 0)
     .map((m) => ({

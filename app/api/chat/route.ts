@@ -2,10 +2,6 @@ export const runtime = "edge"
 
 const NODES = [
   "https://louissz-christopher-1.hf.space",
-  // ကျန်တဲ့ Space တွေ Running on ZERO ဖြစ်သွားမှ အောက်က // တွေ ဖြုတ်ပါ:
-  // "https://louissz-christopher-2.hf.space",
-  // "https://YOUR_ACC2-christopher-3.hf.space",
-  // "https://YOUR_ACC2-christopher-4.hf.space",
 ]
 
 const MEMORY = [
@@ -48,7 +44,7 @@ async function streamFromGemini(
   apiKey: string,
   systemContent: string,
   messages: ChatMessage[]
-): Promise<Response | null> {
+): Promise<Response null |> {
   const contents = messages
     .filter((m) => typeof m.content === "string" && m.content.trim().length > 0)
     .map((m) => ({
@@ -182,7 +178,6 @@ export async function POST(req: Request) {
       .filter(Boolean)
       .join("\n\n")
 
-    // Hybrid Router: မြန်မာစကားပြော (Coding intent မပါရင်) -> Gemini, Coding / English -> Christopher HF Engine
     const isBurmese = BURMESE_REGEX.test(lastMsg)
     const isCodingIntent = CODING_REGEX.test(lastMsg)
     const geminiKey = process.env.GEMINI_API_KEY

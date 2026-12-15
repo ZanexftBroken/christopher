@@ -1,9 +1,8 @@
 export const runtime = "edge"
 export const preferredRegion = "iad1"
 
-const NODES = [
-  "https:" + "//louissz-christopher-1.hf.space",
-]
+const hfHost = ["louissz-christopher-1", "hf", "space"].join(".")
+const NODES = [`https://${hfHost}`]
 
 const MEMORY = [
   {
@@ -23,11 +22,8 @@ interface ChatMessage {
 
 async function fetchWebContext(query: string): Promise<string> {
   try {
-    const url =
-      "https:" +
-      "//[api.duckduckgo.com/?q=](https://api.duckduckgo.com/?q=)" +
-      encodeURIComponent(query) +
-      "&format=json&no_html=1&skip_disambig=1"
+    const ddgHost = ["api", "duckduckgo", "com"].join(".")
+    const url = `https://${ddgHost}/?q=${encodeURIComponent(query)}&format=json&no_html=1&skip_disambig=1`
     const res = await fetch(url)
     if (!res.ok) return ""
     const data = await res.json()
@@ -60,9 +56,8 @@ async function streamFromGemini(
     return { response: null, reason: "empty-contents" }
   }
 
-  const url =
-    "https:" +
-    "//[generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:streamGenerateContent?alt=sse](https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:streamGenerateContent?alt=sse)"
+  const geminiHost = ["generativelanguage", "googleapis", "com"].join(".")
+  const url = `https://${geminiHost}/v1beta/models/gemini-flash-latest:streamGenerateContent?alt=sse`
 
   const res = await fetch(url, {
     method: "POST",

@@ -15,15 +15,21 @@ const BURMESE_REGEX = /[\u1000-\u109F]/
 const CODING_REGEX =
   /(```|<code>|\b(code|bug|debug|fix|function|class|api|route|component|react|next|nextjs|tailwind|html|css|js|javascript|ts|typescript|python|rust|php|sql|firebase|supabase|docker|git|json|error|exception|compile|deploy|script|algorithm|regex|backend|frontend)\b|ကုဒ်|ပရောဂျက်|ပရိုဂရမ်)/i
 
-const FAST_MODELS = [
-  "gemini-2.5-flash",
+const PRIMARY_FAST_MODELS = [
   "gemini-flash-latest",
-  "gemini-2.5-flash-lite",
+  "gemini-flash-lite-latest",
+  "gemini-2.5-flash",
+  "gemini-pro-latest",
 ]
 
 interface ChatMessage {
   role: string
   content: string
+}
+
+interface GeminiModelInfo {
+  name?: string
+  supportedGenerationMethods?: string[]
 }
 
 async function fetchWebContext(query: string): Promise<string> {
@@ -36,13 +42,165 @@ async function fetchWebContext(query: string): Promise<string> {
     const snippets: string[] = []
     if (data.AbstractText) snippets.push(data.AbstractText)
     if (Array.isArray(data.RelatedTopics)) {
-      for (const topic of data.RelatedTopics.slice(0, 4)) {
+      for (const topic of data.RelatedTopics.slice(0, 4) as Array<{ Text?: string }>) {
         if (topic?.Text) snippets.push(topic.Text)
       }
     }
     return snippets.join("\n").slice(0, 1200)
   } catch {
     return ""
+  }
+}
+
+async function discoverLiveFlashModels(
+  geminiHost: string,
+  apiKey: string,
+  exclude: string[]
+): Promise<string[]> {
+  try {
+    const res = await fetch(`https://${geminiHost}/v1beta/models`, {
+      headers: { "X-goog-api-key": apiKey },
+    })
+    if (!res.ok) return []
+    const data = (await res.json()) as { models?: GeminiModelInfo[] }
+    const models = Array.isArray(data.models) ? data.models : []
+
+    return models
+      .filter((m: GeminiModelInfo) => {
+        const name = (m.name || "").toLowerCase()
+        const methods = m.supportedGenerationMethods || []
+        return (
+          methods.includes("generateContent") &&
+          name.includes("gemini") &&
+          name.includes("flash") &&
+          !name.includes("tts") &&
+          !name.includes("image") &&
+          !name.includes("audio") &&
+          !name.includes("embedding")
+        )
+      })
+      .map((m: GeminiModelInfo) => (m.name || "").replace(/^models\//, ""))
+      .filter((id: string) => id.length > 0 && !exclude.includes(id))
+      .slice(0, 2)
+  } catch {
+    return []
+  }
+}
+
+async function tryGeminiModel(
+  geminiHost: string,
+  modelName: string,
+  apiKey: string,
+  systemContent: string,
+  contents: Array<{ role: string; parts: Array<{ text: string }> }>
+) {
+  const url = `https://${geminiHost}/v1beta/models/${modelName}:streamGenerateContent?alt=sse`
+
+  const res = await fetch(url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-goog-api-key": apiKey,
+    },
+    body: JSON.stringify({
+      systemInstruction: {
+        parts: [
+          {
+            text: `${systemContent}\nNever mention Google or Gemini. Always identify strictly as Christopher.`,
+          },
+        ],
+      },
+      contents,
+      generationConfig: {
+        temperature: 0.6,
+        maxOutputTokens: 2048,
+      },
+    }),
+  })
+
+  if (!res.ok || !res.body) {
+    const errText = await res.text().catch(() => "")
+    const cleanErr = errText
+      .replace(/[^\x20-\x7E]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 100)
+    return {
+      response: null,
+      status: res.status,
+      reason: `fast-${modelName}-http-${res.status}-${cleanErr}`,
+    }
+  }
+
+  const resBody = res.body
+  const encoder = new TextEncoder()
+  const decoder = new TextDecoder()
+
+  const stream = new ReadableStream({
+    async start(controller) {
+      const reader = resBody.getReader()
+      let buffer = ""
+
+      try {
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+
+          buffer += decoder.decode(value, { stream: true })
+          const lines = buffer.split("\n")
+          buffer = lines.pop() || ""
+
+          for (const line of lines) {
+            const trimmed = line.trim()
+            if (!trimmed.startsWith("data:")) continue
+            const payload = trimmed.slice(5).trim()
+            if (!payload || payload === "[DONE]") continue
+
+            try {
+              const parsed = JSON.parse(payload)
+              const parts = parsed?.candidates?.[0]?.content?.parts
+              if (!Array.isArray(parts)) continue
+
+              for (const part of parts) {
+                if (part?.text && !part?.thought) {
+                  const chunk = {
+                    id: "christopher-chat",
+                    object: "chat.completion.chunk",
+                    model: "christopher-v1",
+                    choices: [
+                      {
+                        index: 0,
+                        delta: { content: part.text },
+                        finish_reason: null,
+                      },
+                    ],
+                  }
+                  controller.enqueue(encoder.encode(`data: ${JSON.stringify(chunk)}\n\n`))
+                }
+              }
+            } catch {
+              // skip malformed chunk
+            }
+          }
+        }
+        controller.enqueue(encoder.encode("data: [DONE]\n\n"))
+      } finally {
+        controller.close()
+      }
+    },
+  })
+
+  return {
+    response: new Response(stream, {
+      headers: {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+        "X-Node-Route": "core-fast",
+      },
+    }),
+    status: 200,
+    reason: "ok",
   }
 }
 
@@ -65,115 +223,40 @@ async function streamFromGemini(
   const geminiHost = ["generativelanguage", "googleapis", "com"].join(".")
   let lastReason = "fast-unavailable"
 
-  for (const modelName of FAST_MODELS) {
-    const url = `https://${geminiHost}/v1beta/models/${modelName}:streamGenerateContent?alt=sse`
+  for (const modelName of PRIMARY_FAST_MODELS) {
+    const attempt = await tryGeminiModel(
+      geminiHost,
+      modelName,
+      apiKey,
+      systemContent,
+      contents
+    )
+    if (attempt.response) return { response: attempt.response, reason: "ok" }
 
-    const res = await fetch(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-goog-api-key": apiKey,
-      },
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [
-            {
-              text: `${systemContent}\nNever mention Google or Gemini. Always identify strictly as Christopher.`,
-            },
-          ],
-        },
-        contents,
-        generationConfig: {
-          temperature: 0.6,
-          maxOutputTokens: 2048,
-        },
-      }),
-    })
-
-    if (!res.ok || !res.body) {
-      const errText = await res.text().catch(() => "")
-      const cleanErr = errText
-        .replace(/[^\x20-\x7E]/g, " ")
-        .replace(/\s+/g, " ")
-        .trim()
-        .slice(0, 100)
-      lastReason = `fast-${modelName}-http-${res.status}-${cleanErr}`
-
-      if (res.status === 503 || res.status === 429 || res.status === 404) {
-        continue
-      }
+    lastReason = attempt.reason
+    if (attempt.status === 401 || attempt.status === 403) {
       return { response: null, reason: lastReason }
     }
-
-    const resBody = res.body
-    const encoder = new TextEncoder()
-    const decoder = new TextDecoder()
-
-    const stream = new ReadableStream({
-      async start(controller) {
-        const reader = resBody.getReader()
-        let buffer = ""
-
-        try {
-          while (true) {
-            const { done, value } = await reader.read()
-            if (done) break
-
-            buffer += decoder.decode(value, { stream: true })
-            const lines = buffer.split("\n")
-            buffer = lines.pop() || ""
-
-            for (const line of lines) {
-              const trimmed = line.trim()
-              if (!trimmed.startsWith("data:")) continue
-              const payload = trimmed.slice(5).trim()
-              if (!payload || payload === "[DONE]") continue
-
-              try {
-                const parsed = JSON.parse(payload)
-                const parts = parsed?.candidates?.[0]?.content?.parts
-                if (!Array.isArray(parts)) continue
-
-                for (const part of parts) {
-                  if (part?.text && !part?.thought) {
-                    const chunk = {
-                      id: "christopher-chat",
-                      object: "chat.completion.chunk",
-                      model: "christopher-v1",
-                      choices: [
-                        {
-                          index: 0,
-                          delta: { content: part.text },
-                          finish_reason: null,
-                        },
-                      ],
-                    }
-                    controller.enqueue(encoder.encode(`data: ${JSON.stringify(chunk)}\n\n`))
-                  }
-                }
-              } catch {
-                // skip malformed chunk
-              }
-            }
-          }
-          controller.enqueue(encoder.encode("data: [DONE]\n\n"))
-        } finally {
-          controller.close()
-        }
-      },
-    })
-
-    return {
-      response: new Response(stream, {
-        headers: {
-          "Content-Type": "text/event-stream",
-          "Cache-Control": "no-cache, no-transform",
-          Connection: "keep-alive",
-          "X-Node-Route": "core-fast",
-        },
-      }),
-      reason: "ok",
+    if (attempt.status === 503) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 500))
     }
+  }
+
+  const discovered = await discoverLiveFlashModels(
+    geminiHost,
+    apiKey,
+    PRIMARY_FAST_MODELS
+  )
+  for (const modelName of discovered) {
+    const attempt = await tryGeminiModel(
+      geminiHost,
+      modelName,
+      apiKey,
+      systemContent,
+      contents
+    )
+    if (attempt.response) return { response: attempt.response, reason: "ok" }
+    lastReason = attempt.reason
   }
 
   return { response: null, reason: lastReason }

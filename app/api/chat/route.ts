@@ -57,7 +57,7 @@ export async function POST(req: Request) {
     const webContext = webSearch && lastMsg ? await fetchWebContext(lastMsg) : ""
 
     const systemContent = [
-      "You are Christopher, an expert coding AI assistant. Be concise and focus on programming, debugging, and software architecture.",
+      "You are Christopher, an expert coding AI assistant. Focus strictly on programming, debugging, and software architecture.",
       matchedMemory ? `Reference:\n${matchedMemory}` : "",
       webContext ? `Web Search Context:\n${webContext}` : "",
     ]
@@ -66,11 +66,9 @@ export async function POST(req: Request) {
 
     const finalMessages = [{ role: "system", content: systemContent }, ...messages]
     const shuffled = [...NODES].sort(() => Math.random() - 0.5)
+    const errors: string[] = []
 
     for (const node of shuffled) {
-      const controller = new AbortController()
-      const connectTimeout = setTimeout(() => controller.abort(), 15000)
-
       try {
         const res = await fetch(`${node}/v1/chat/completions`, {
           method: "POST",
@@ -79,28 +77,26 @@ export async function POST(req: Request) {
             Authorization: `Bearer ${process.env.LLAMA_API_KEY || ""}`,
           },
           body: JSON.stringify({ messages: finalMessages, stream: true }),
-          signal: controller.signal,
         })
-
-        clearTimeout(connectTimeout)
 
         if (res.ok && res.body) {
           return new Response(res.body, {
             headers: {
               "Content-Type": "text/event-stream",
               "Cache-Control": "no-cache, no-transform",
-              "X-Accel-Buffering": "no",
+              Connection: "keep-alive",
             },
           })
         }
-      } catch {
-        clearTimeout(connectTimeout)
-        continue
+
+        errors.push(`${node} -> HTTP ${res.status}`)
+      } catch (e) {
+        errors.push(`${node} -> ${e instanceof Error ? e.message : "fetch failed"}`)
       }
     }
 
     return new Response(
-      JSON.stringify({ error: "All AI nodes are currently busy. Please retry shortly." }),
+      JSON.stringify({ error: `Nodes failed: ${errors.join(" | ")}` }),
       { status: 503, headers: { "Content-Type": "application/json" } }
     )
   } catch {

@@ -78,9 +78,9 @@ export function ChatWorkspace({
   const [truncatedMsgId, setTruncatedMsgId] = React.useState<string | null>(null)
   const [sidebarOpen, setSidebarOpen] = React.useState(false)
 
-  const abortRef = React.useRef<AbortController | null>(null)
-  const bottomRef = React.useRef<HTMLDivElement | null>(null)
-  const textareaRef = React.useRef<HTMLTextAreaElement | null>(null)
+  const abortRef = React.useRef<AbortController null |>(null)
+  const bottomRef = React.useRef<HTMLDivElement null |>(null)
+  const textareaRef = React.useRef<HTMLTextAreaElement null |>(null)
 
   const messages = activeSession?.messages ?? []
   const lastMessage = messages.at(-1)
@@ -441,7 +441,10 @@ export function ChatWorkspace({
 
   return (
     <div className="flex h-[100svh] w-full overflow-hidden bg-[#000000] text-[#f2f0ea]">
-      <Sidebar ?? activeId="{activeSession?.id" null} onSelect="{(id)" sessions="{sessions}"> {
+      <Sidebar
+        sessions={sessions}
+        activeId={activeSession?.id ?? null}
+        onSelect={(id) => {
           stopGeneration()
           setErrorMsg(null)
           setTruncatedMsgId(null)
@@ -471,7 +474,7 @@ export function ChatWorkspace({
               className="p-1 text-[#f2f0ea]/70 hover:text-[#f2f0ea] lg:hidden"
               aria-label="Open menu"
             >
-              <Menu className="h-5 w-5"/>
+              <Menu className="h-5 w-5" />
             </button>
             <div className="flex items-center gap-2">
               <span className="h-1.5 w-1.5 rounded-full bg-[#f2f0ea]" />
@@ -512,7 +515,11 @@ export function ChatWorkspace({
             ) : (
               <div className="divide-y divide-[#f2f0ea]/8 py-4">
                 {messages.map((msg, idx) => (
-                  <MessageBubble && - 1} idx="==" isStreaming="{isStreaming" key="{msg.id}" message="{msg}" messages.length/>
+                  <MessageBubble
+                    key={msg.id}
+                    message={msg}
+                    isStreaming={isStreaming && idx === messages.length - 1}
+                  />
                 ))}
               </div>
             )}
@@ -530,7 +537,7 @@ export function ChatWorkspace({
                   onClick={handleContinue}
                   className="inline-flex shrink-0 items-center justify-center gap-1.5 border border-[#f2f0ea] bg-[#f2f0ea] px-3.5 py-1.5 font-mono text-[10px] uppercase tracking-[0.2em] text-black transition hover:bg-transparent hover:text-[#f2f0ea]"
                 >
-                  <Play className="h-3 w-3 fill-current"/>
+                  <Play className="h-3 w-3 fill-current" />
                   Continue
                 </button>
               </div>
@@ -539,14 +546,14 @@ export function ChatWorkspace({
             {errorMsg && (
               <div className="my-4 flex items-center justify-between gap-3 border border-red-500/40 bg-red-950/20 px-4 py-3 text-xs text-red-200">
                 <div className="flex items-center gap-2">
-                  <AlertTriangle className="h-4 w-4 shrink-0"/>
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
                   <span className="font-mono">{errorMsg}</span>
                 </div>
                 <button
                   onClick={handleRetry}
                   className="inline-flex shrink-0 items-center gap-1 border border-red-300/30 px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider hover:bg-red-500/20"
                 >
-                  <RotateCcw className="h-3 w-3"/>
+                  <RotateCcw className="h-3 w-3" />
                   Retry
                 </button>
               </div>
@@ -597,7 +604,7 @@ export function ChatWorkspace({
                       }`}
                     />
                   </span>
-                  <Globe className="h-3 w-3"/>
+                  <Globe className="h-3 w-3" />
                   <span>Web Search</span>
                 </button>
 
@@ -607,7 +614,7 @@ export function ChatWorkspace({
                     onClick={stopGeneration}
                     className="inline-flex items-center gap-1.5 border border-[#f2f0ea] bg-[#f2f0ea] px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.2em] text-black transition hover:bg-transparent hover:text-[#f2f0ea]"
                   >
-                    <Square className="h-3 w-3 fill-current"/>
+                    <Square className="h-3 w-3 fill-current" />
                     Stop
                   </button>
                 ) : (
@@ -618,7 +625,7 @@ export function ChatWorkspace({
                     className="inline-flex h-8 w-8 items-center justify-center border border-[#f2f0ea] bg-[#f2f0ea] text-black transition hover:bg-transparent hover:text-[#f2f0ea] disabled:border-[#f2f0ea]/15 disabled:bg-transparent disabled:text-[#f2f0ea]/25"
                     aria-label="Send message"
                   >
-                    <ArrowUp className="h-4 w-4"/>
+                    <ArrowUp className="h-4 w-4" />
                   </button>
                 )}
               </div>

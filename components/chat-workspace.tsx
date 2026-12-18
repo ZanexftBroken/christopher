@@ -83,7 +83,7 @@ export function ChatWorkspace({
   const textareaRef = React.useRef<HTMLTextAreaElement null |>(null)
 
   const messages = activeSession?.messages ?? []
-  const lastMessage = messages.at(-1)
+  const lastMessage = messages.length > 0 ? messages[messages.length - 1] : undefined
 
   const showContinueBanner =
     !isStreaming &&
@@ -347,7 +347,10 @@ export function ChatWorkspace({
 
   const handleContinue = async () => {
     if (!activeSession || isStreaming) return
-    const targetMsg = activeSession.messages.at(-1)
+    const targetMsg =
+      activeSession.messages.length > 0
+        ? activeSession.messages[activeSession.messages.length - 1]
+        : undefined
     if (!targetMsg || targetMsg.role !== "assistant" || !targetMsg.content.trim()) return
 
     let originalUserPrompt = ""
@@ -370,7 +373,7 @@ export function ChatWorkspace({
       tail,
       "<<<CONTINUE_IMMEDIATELY_HERE>>>",
       insideFence
-        ? `Continue generating immediately from the exact next character after <<<CONTINUE_IMMEDIATELY_HERE>>>. Do NOT repeat any lines already written, do NOT add intro text, do NOT open a new \`\`\` code fence, and finish all remaining code cleanly${
+        ? `Continue generating immediately from the exact next character after <<<CONTINUE_IMMEDIATELY_HERE>>>. Do NOT repeat any lines already written, do NOT add intro text, do NOT open a new markdown code fence, and finish all remaining code cleanly${
             isHtml ? " through </html>" : ""
           } then close the code fence.`
         : "Continue generating immediately from the exact next character after <<<CONTINUE_IMMEDIATELY_HERE>>>. Do NOT repeat any already written text and finish cleanly.",

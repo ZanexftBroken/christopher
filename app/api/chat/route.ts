@@ -13,7 +13,7 @@ const MEMORY = [
 
 const BURMESE_REGEX = /[\u1000-\u109F]/
 const CODING_REGEX =
-  /(```|<code>|\b(code|bug|debug|fix|function|class|api|route|component|react|next|nextjs|tailwind|html|css|js|javascript|ts|typescript|python|rust|php|sql|firebase|supabase|docker|git|json|error|exception|compile|deploy|script|algorithm|regex|backend|frontend|website|canvas|animation|webgl|three\.js|gsap)\b|ကုဒ်|ပရောဂျက်|ပရိုဂရမ်)/i
+  /(```|<code>|\b(code|bug|debug|fix|function|class|api|route|component|react|next|nextjs|tailwind|html|css|js|javascript|ts|typescript|python|rust|php|sql|firebase|supabase|docker|git|json|error|exception|compile|deploy|script|algorithm|regex|backend|frontend|website|canvas|animation|webgl|three\.js|gsap|game)\b|ကုဒ်|ပရောဂျက်|ပရိုဂရမ်)/i
 
 const PRIMARY_FAST_MODELS = [
   "gemini-flash-latest",
@@ -30,6 +30,22 @@ interface ChatMessage {
 interface GeminiModelInfo {
   name?: string
   supportedGenerationMethods?: string[]
+}
+
+function trimHistoryForDeepNode(messages: ChatMessage[]): ChatMessage[] {
+  const recent = messages.slice(-4)
+  return recent.map((m, idx) => {
+    const isLast = idx === recent.length - 1
+    const text = String(m.content || "").trim()
+    if (isLast) return { role: m.role, content: text.slice(0, 4000) }
+    if (text.length > 600) {
+      return {
+        role: m.role,
+        content: `${text.slice(0, 400)}\n...[previous code omitted for speed]...`,
+      }
+    }
+    return { role: m.role, content: text }
+  })
 }
 
 async function fetchWebContext(query: string): Promise<string> {
@@ -323,7 +339,8 @@ export async function POST(req: Request) {
       }
     }
 
-    const finalMessages = [{ role: "system", content: systemContent }, ...recentMessages]
+    const compactMessages = trimHistoryForDeepNode(recentMessages)
+    const finalMessages = [{ role: "system", content: systemContent }, ...compactMessages]
     const shuffled = [...NODES].sort(() => Math.random() - 0.5)
     const errors: string[] = []
 
@@ -337,7 +354,7 @@ export async function POST(req: Request) {
           },
           body: JSON.stringify({
             messages: finalMessages,
-            max_tokens: 8192,
+            max_tokens: 6144,
             temperature: 0.3,
             disable_think: true,
             stream: true,

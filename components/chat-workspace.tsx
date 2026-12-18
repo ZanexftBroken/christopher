@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { ArrowUp, Globe, Menu, RotateCcw, Square, AlertTriangle } from "lucide-react"
+import { ArrowUp, Globe, Menu, Play, RotateCcw, Square, AlertTriangle } from "lucide-react"
 import { Sidebar } from "@/components/sidebar"
 import { MessageBubble } from "@/components/message-bubble"
 import type { ChatMessage, ChatSession } from "@/types/chat"
@@ -26,6 +26,39 @@ const STARTER_PROMPTS = [
   "Build a TypeScript debounce hook",
 ]
 
+function looksIncomplete(text: string): boolean {
+  const trimmed = text.trim()
+  if (!trimmed) return false
+  const fences = (trimmed.match(/```/g) || []).length
+  if (fences % 2 !== 0) return true
+  const lower = trimmed.toLowerCase()
+  if (
+    (lower.includes("<!doctype html") || lower.includes("<html")) &&
+    !lower.includes("</html>")
+  ) {
+    return true
+  }
+  return false
+}
+
+function cleanContinuation(base: string, incoming: string): string {
+  let text = incoming
+  const insideFence = (base.match(/```/g) || []).length % 2 !== 0
+  if (insideFence) {
+    text = text.replace(/^\s*```[a-zA-Z0-9_-]*\r?\n/, "")
+  }
+
+  const maxCheck = Math.min(120, base.length, text.length)
+  for (let len = maxCheck; len >= 12; len--) {
+    if (base.endsWith(text.slice(0, len))) {
+      text = text.slice(len)
+      break
+    }
+  }
+
+  return text
+}
+
 export function ChatWorkspace({
   sessions,
   activeSession,
@@ -42,6 +75,7 @@ export function ChatWorkspace({
   const [webSearch, setWebSearch] = React.useState(false)
   const [isStreaming, setIsStreaming] = React.useState(false)
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null)
+  const [truncatedMsgId, setTruncatedMsgId] = React.useState<string | null>(null)
   const [sidebarOpen, setSidebarOpen] = React.useState(false)
 
   const abortRef = React.useRef<AbortController | null>(null)
@@ -49,10 +83,17 @@ export function ChatWorkspace({
   const textareaRef = React.useRef<HTMLTextAreaElement | null>(null)
 
   const messages = activeSession?.messages ?? []
+  const lastMessage = messages.at(-1)
+
+  const showContinueBanner =
+    !isStreaming &&
+    lastMessage?.role === "assistant" &&
+    lastMessage.content.trim().length > 0 &&
+    (truncatedMsgId === lastMessage.id || looksIncomplete(lastMessage.content))
 
   React.useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: isStreaming ? "auto" : "smooth" })
-  }, [messages.length, messages.at(-1)?.content, isStreaming])
+  }, [messages.length, lastMessage?.content, isStreaming, showContinueBanner])
 
   const stopGeneration = () => {
     abortRef.current?.abort()
@@ -60,45 +101,52 @@ export function ChatWorkspace({
     setIsStreaming(false)
   }
 
-  const streamForHistory = async (
-    baseSession: ChatSession,
-    historyWithUser: ChatMessage[]
-  ) => {
-    const assistantId = crypto.randomUUID()
-    const assistantMessage: ChatMessage = {
-      id: assistantId,
-      role: "assistant",
-      content: "",
-      createdAt: Date.now(),
+  const streamIntoAssistant = async ({
+    initialSession,
+    fallbackSessionOnEmpty,
+    assistantId,
+    apiMessages,
+    baseContent,
+    isContinue = false,
+  }: {
+    initialSession: ChatSession
+    fallbackSessionOnEmpty: ChatSession
+    assistantId: string
+    apiMessages: Array<{ role: string; content: string }>
+    baseContent: string
+    isContinue?: boolean
+  }) => {
+    let currentSession: ChatSession = initialSession
+
+    if (!isContinue) {
+      onUpdateSession(currentSession, true)
     }
 
-    let currentSession: ChatSession = {
-      ...baseSession,
-      messages: [...historyWithUser, assistantMessage],
-      updatedAt: Date.now(),
-    }
-
-    // Persist the user message immediately
-    onUpdateSession(currentSession, true)
     setIsStreaming(true)
     setErrorMsg(null)
+    setTruncatedMsgId(null)
 
     const controller = new AbortController()
     abortRef.current = controller
 
-    let accumulated = ""
+    let deltaAccumulated = ""
     let reasoningOpen = false
+    let finishReason: string | null = null
+    let receivedDone = false
+
+    const buildMerged = () => {
+      if (!baseContent) return deltaAccumulated
+      return baseContent + cleanContinuation(baseContent, deltaAccumulated)
+    }
 
     try {
-      const apiMessages = historyWithUser.map((m) => ({
-        role: m.role,
-        content: m.content,
-      }))
-
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages: apiMessages, webSearch }),
+        body: JSON.stringify({
+          messages: apiMessages,
+          webSearch: isContinue ? false : webSearch,
+        }),
         signal: controller.signal,
       })
 
@@ -108,11 +156,11 @@ export function ChatWorkspace({
           res.status === 503
             ? "All AI nodes are currently busy. Please retry shortly."
             : `Node request failed (${res.status})`
-        // Remove empty assistant placeholder on error
-        onUpdateSession(
-          { ...baseSession, messages: historyWithUser, updatedAt: Date.now() },
-          true
-        )
+        if (!isContinue) {
+          onUpdateSession(fallbackSessionOnEmpty, true)
+        } else {
+          setTruncatedMsgId(assistantId)
+        }
         throw new Error(errData.error || fallback)
       }
 
@@ -134,37 +182,49 @@ export function ChatWorkspace({
           const line = rawLine.trim()
           if (!line.startsWith("data:")) continue
           const payload = line.slice(5).trim()
-          if (!payload || payload === "[DONE]") continue
+          if (!payload) continue
+          if (payload === "[DONE]") {
+            receivedDone = true
+            continue
+          }
 
           try {
             const parsed = JSON.parse(payload)
-            const delta = parsed?.choices?.[0]?.delta
+            const choice = parsed?.choices?.[0]
+            const delta = choice?.delta
 
-            if (typeof delta?.reasoning_content === "string" && delta.reasoning_content.length > 0) {
+            if (typeof choice?.finish_reason === "string" && choice.finish_reason) {
+              finishReason = choice.finish_reason
+            }
+
+            if (
+              typeof delta?.reasoning_content === "string" &&
+              delta.reasoning_content.length > 0
+            ) {
               if (!reasoningOpen) {
-                accumulated += "<think>"
+                deltaAccumulated += "<think>"
                 reasoningOpen = true
               }
-              accumulated += delta.reasoning_content
+              deltaAccumulated += delta.reasoning_content
             }
 
             if (typeof delta?.content === "string" && delta.content.length > 0) {
               if (reasoningOpen) {
-                accumulated += "</think>\n"
+                deltaAccumulated += "</think>\n"
                 reasoningOpen = false
               }
-              accumulated += delta.content
+              deltaAccumulated += delta.content
             }
 
-            if (accumulated.length > 0) {
+            if (deltaAccumulated.length > 0) {
+              const merged = buildMerged()
               currentSession = {
                 ...currentSession,
                 updatedAt: Date.now(),
                 messages: currentSession.messages.map((m) =>
-                  m.id === assistantId ? { ...m, content: accumulated } : m
+                  m.id === assistantId ? { ...m, content: merged } : m
                 ),
               }
-              // Update UI in memory without hammering Firestore on every token
               onUpdateSession(currentSession, false)
             }
           } catch {
@@ -174,25 +234,71 @@ export function ChatWorkspace({
       }
 
       if (reasoningOpen) {
-        accumulated += "</think>"
+        deltaAccumulated += "</think>"
       }
 
+      if (deltaAccumulated.trim().length === 0) {
+        if (!isContinue) {
+          onUpdateSession(fallbackSessionOnEmpty, true)
+          setErrorMsg("No response received before timeout. Please retry.")
+        } else {
+          setTruncatedMsgId(assistantId)
+          setErrorMsg("Continuation timed out. Click Continue to try again.")
+        }
+        return
+      }
+
+      const finalMerged = buildMerged()
       currentSession = {
         ...currentSession,
         updatedAt: Date.now(),
         messages: currentSession.messages.map((m) =>
-          m.id === assistantId ? { ...m, content: accumulated } : m
+          m.id === assistantId ? { ...m, content: finalMerged } : m
         ),
       }
       onUpdateSession(currentSession, true)
+
+      const wasCutOff =
+        finishReason === "length" || !receivedDone || looksIncomplete(finalMerged)
+
+      setTruncatedMsgId(wasCutOff ? assistantId : null)
     } catch (err: unknown) {
       if (err instanceof DOMException && err.name === "AbortError") {
-        // Persist partial response if stopped mid-stream
-        if (accumulated) {
+        const partial = buildMerged()
+        if (partial.trim().length > 0) {
+          currentSession = {
+            ...currentSession,
+            updatedAt: Date.now(),
+            messages: currentSession.messages.map((m) =>
+              m.id === assistantId ? { ...m, content: partial } : m
+            ),
+          }
           onUpdateSession(currentSession, true)
+          setTruncatedMsgId(assistantId)
+        } else if (!isContinue) {
+          onUpdateSession(fallbackSessionOnEmpty, true)
         }
       } else {
-        setErrorMsg(err instanceof Error ? err.message : "Failed to connect to AI cluster.")
+        const partial = buildMerged()
+        if (partial.trim().length > 0) {
+          currentSession = {
+            ...currentSession,
+            updatedAt: Date.now(),
+            messages: currentSession.messages.map((m) =>
+              m.id === assistantId ? { ...m, content: partial } : m
+            ),
+          }
+          onUpdateSession(currentSession, true)
+          setTruncatedMsgId(assistantId)
+          if (deltaAccumulated.trim().length === 0) {
+            setErrorMsg(err instanceof Error ? err.message : "Stream interrupted.")
+          }
+        } else {
+          if (!isContinue) {
+            onUpdateSession(fallbackSessionOnEmpty, true)
+          }
+          setErrorMsg(err instanceof Error ? err.message : "Failed to connect to AI cluster.")
+        }
       }
     } finally {
       setIsStreaming(false)
@@ -200,11 +306,94 @@ export function ChatWorkspace({
     }
   }
 
+  const streamForHistory = async (
+    baseSession: ChatSession,
+    historyWithUser: ChatMessage[]
+  ) => {
+    const assistantId = crypto.randomUUID()
+    const assistantMessage: ChatMessage = {
+      id: assistantId,
+      role: "assistant",
+      content: "",
+      createdAt: Date.now(),
+    }
+
+    const initialSession: ChatSession = {
+      ...baseSession,
+      messages: [...historyWithUser, assistantMessage],
+      updatedAt: Date.now(),
+    }
+
+    const fallbackSessionOnEmpty: ChatSession = {
+      ...baseSession,
+      messages: historyWithUser,
+      updatedAt: Date.now(),
+    }
+
+    const apiMessages = historyWithUser.map((m) => ({
+      role: m.role,
+      content: m.content,
+    }))
+
+    await streamIntoAssistant({
+      initialSession,
+      fallbackSessionOnEmpty,
+      assistantId,
+      apiMessages,
+      baseContent: "",
+      isContinue: false,
+    })
+  }
+
+  const handleContinue = async () => {
+    if (!activeSession || isStreaming) return
+    const targetMsg = activeSession.messages.at(-1)
+    if (!targetMsg || targetMsg.role !== "assistant" || !targetMsg.content.trim()) return
+
+    let originalUserPrompt = ""
+    for (let i = activeSession.messages.length - 2; i >= 0; i--) {
+      if (activeSession.messages[i].role === "user") {
+        originalUserPrompt = activeSession.messages[i].content
+        break
+      }
+    }
+
+    const baseContent = targetMsg.content
+    const tail = baseContent.slice(-1400)
+    const insideFence = (baseContent.match(/```/g) || []).length % 2 !== 0
+    const isHtml = /<!doctype html|<html/i.test(baseContent)
+
+    const continuationInstruction = [
+      originalUserPrompt ? `Original request: ${originalUserPrompt.slice(0, 1000)}` : "",
+      "Your previous output was cut off due to token output limits. Here is the exact end of what you already generated:",
+      "<<<END_OF_PREVIOUS_OUTPUT>>>",
+      tail,
+      "<<<CONTINUE_IMMEDIATELY_HERE>>>",
+      insideFence
+        ? `Continue generating immediately from the exact next character after <<<CONTINUE_IMMEDIATELY_HERE>>>. Do NOT repeat any lines already written, do NOT add intro text, do NOT open a new \`\`\` code fence, and finish all remaining code cleanly${
+            isHtml ? " through </html>" : ""
+          } then close the code fence.`
+        : "Continue generating immediately from the exact next character after <<<CONTINUE_IMMEDIATELY_HERE>>>. Do NOT repeat any already written text and finish cleanly.",
+    ]
+      .filter(Boolean)
+      .join("\n")
+
+    await streamIntoAssistant({
+      initialSession: activeSession,
+      fallbackSessionOnEmpty: activeSession,
+      assistantId: targetMsg.id,
+      apiMessages: [{ role: "user", content: continuationInstruction }],
+      baseContent,
+      isContinue: true,
+    })
+  }
+
   const sendMessage = async (overrideText?: string) => {
     const text = (overrideText ?? input).trim()
     if (!text || isStreaming) return
 
     setErrorMsg(null)
+    setTruncatedMsgId(null)
     if (!overrideText) {
       setInput("")
       if (textareaRef.current) textareaRef.current.style.height = "auto"
@@ -252,17 +441,16 @@ export function ChatWorkspace({
 
   return (
     <div className="flex h-[100svh] w-full overflow-hidden bg-[#000000] text-[#f2f0ea]">
-      <Sidebar
-        sessions={sessions}
-        activeId={activeSession?.id ?? null}
-        onSelect={(id) => {
+      <Sidebar ?? activeId="{activeSession?.id" null} onSelect="{(id)" sessions="{sessions}"> {
           stopGeneration()
           setErrorMsg(null)
+          setTruncatedMsgId(null)
           onSelectSession(id)
         }}
         onNewChat={() => {
           stopGeneration()
           setErrorMsg(null)
+          setTruncatedMsgId(null)
           onNewSession()
         }}
         onDelete={onDeleteSession}
@@ -283,7 +471,7 @@ export function ChatWorkspace({
               className="p-1 text-[#f2f0ea]/70 hover:text-[#f2f0ea] lg:hidden"
               aria-label="Open menu"
             >
-              <Menu className="h-5 w-5" />
+              <Menu className="h-5 w-5"/>
             </button>
             <div className="flex items-center gap-2">
               <span className="h-1.5 w-1.5 rounded-full bg-[#f2f0ea]" />
@@ -324,26 +512,41 @@ export function ChatWorkspace({
             ) : (
               <div className="divide-y divide-[#f2f0ea]/8 py-4">
                 {messages.map((msg, idx) => (
-                  <MessageBubble
-                    key={msg.id}
-                    message={msg}
-                    isStreaming={isStreaming && idx === messages.length - 1}
-                  />
+                  <MessageBubble && - 1} idx="==" isStreaming="{isStreaming" key="{msg.id}" message="{msg}" messages.length/>
                 ))}
+              </div>
+            )}
+
+            {showContinueBanner && (
+              <div className="my-4 flex flex-col gap-3 border border-[#f2f0ea]/25 bg-[#0a0a0a] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex items-center gap-2.5">
+                  <span className="h-1.5 w-1.5 shrink-0 bg-[#f2f0ea]" />
+                  <span className="font-mono text-xs text-[#f2f0ea]/85">
+                    Token output limit reached. Would you like to continue generating?
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleContinue}
+                  className="inline-flex shrink-0 items-center justify-center gap-1.5 border border-[#f2f0ea] bg-[#f2f0ea] px-3.5 py-1.5 font-mono text-[10px] uppercase tracking-[0.2em] text-black transition hover:bg-transparent hover:text-[#f2f0ea]"
+                >
+                  <Play className="h-3 w-3 fill-current"/>
+                  Continue
+                </button>
               </div>
             )}
 
             {errorMsg && (
               <div className="my-4 flex items-center justify-between gap-3 border border-red-500/40 bg-red-950/20 px-4 py-3 text-xs text-red-200">
                 <div className="flex items-center gap-2">
-                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                  <AlertTriangle className="h-4 w-4 shrink-0"/>
                   <span className="font-mono">{errorMsg}</span>
                 </div>
                 <button
                   onClick={handleRetry}
                   className="inline-flex shrink-0 items-center gap-1 border border-red-300/30 px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider hover:bg-red-500/20"
                 >
-                  <RotateCcw className="h-3 w-3" />
+                  <RotateCcw className="h-3 w-3"/>
                   Retry
                 </button>
               </div>
@@ -394,7 +597,7 @@ export function ChatWorkspace({
                       }`}
                     />
                   </span>
-                  <Globe className="h-3 w-3" />
+                  <Globe className="h-3 w-3"/>
                   <span>Web Search</span>
                 </button>
 
@@ -404,7 +607,7 @@ export function ChatWorkspace({
                     onClick={stopGeneration}
                     className="inline-flex items-center gap-1.5 border border-[#f2f0ea] bg-[#f2f0ea] px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.2em] text-black transition hover:bg-transparent hover:text-[#f2f0ea]"
                   >
-                    <Square className="h-3 w-3 fill-current" />
+                    <Square className="h-3 w-3 fill-current"/>
                     Stop
                   </button>
                 ) : (
@@ -415,7 +618,7 @@ export function ChatWorkspace({
                     className="inline-flex h-8 w-8 items-center justify-center border border-[#f2f0ea] bg-[#f2f0ea] text-black transition hover:bg-transparent hover:text-[#f2f0ea] disabled:border-[#f2f0ea]/15 disabled:bg-transparent disabled:text-[#f2f0ea]/25"
                     aria-label="Send message"
                   >
-                    <ArrowUp className="h-4 w-4" />
+                    <ArrowUp className="h-4 w-4"/>
                   </button>
                 )}
               </div>

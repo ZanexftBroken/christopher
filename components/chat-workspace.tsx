@@ -78,7 +78,7 @@ export function ChatWorkspace({
   const [truncatedMsgId, setTruncatedMsgId] = React.useState<string | null>(null)
   const [sidebarOpen, setSidebarOpen] = React.useState(false)
 
-  const abortRef = React.useRef<AbortController | null>(null)
+const abortRef = React.useRef<AbortController | null>(null)
   const bottomRef = React.useRef<HTMLDivElement | null>(null)
   const textareaRef = React.useRef<HTMLTextAreaElement | null>(null)
 
